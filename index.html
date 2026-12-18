@@ -139,9 +139,9 @@ function check(type) {
       pos.coords.longitude
     );
     const accuracy = pos.coords.accuracy;
-    if (d + accuracy > 30) {
+    if (d + accuracy > 100) {
       $("status").textContent =
-        "ยังยืนยันตำแหน่งในรัศมี 30 เมตรไม่ได้ ระยะ " +
+        "ยังยืนยันตำแหน่งในรัศมี 100 เมตรไม่ได้ ระยะ " +
         d.toFixed(1) + " เมตร ความคลาดเคลื่อน " +
         accuracy.toFixed(1) + " เมตร";
       return;
