@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="th">
 <head>
@@ -11,14 +10,14 @@ body {
   font-family: system-ui, sans-serif;
   background: #edf7f3;
   margin: 0;
-  padding: 24px;
+  padding: 20px;
   color: #17483b;
 }
 main {
-  max-width: 440px;
-  margin: 30px auto;
+  max-width: 460px;
+  margin: 20px auto;
   background: white;
-  padding: 28px;
+  padding: 25px;
   border-radius: 24px;
   text-align: center;
   box-shadow: 0 8px 30px #0000000d;
@@ -26,8 +25,8 @@ main {
 h1 { font-size: 25px; }
 button, input {
   width: 100%;
-  padding: 15px;
-  margin: 8px 0;
+  padding: 14px;
+  margin: 7px 0;
   border-radius: 12px;
   font-size: 16px;
 }
@@ -40,41 +39,97 @@ button {
 button:disabled { opacity: .45; }
 input { border: 1px solid #ccdcd5; }
 #clock { font-size: 40px; font-weight: bold; }
-#status { line-height: 1.8; }
+#status { line-height: 1.8; overflow-wrap: anywhere; }
+.secondary { background: #64748b; }
+.danger { background: #c24141; }
+.card {
+  padding: 15px;
+  margin: 10px 0;
+  border: 1px solid #ccdcd5;
+  border-radius: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+[hidden] { display: none !important; }
+small { color: #64748b; }
 </style>
 </head>
 <body>
+
 <main>
   <h1>SRY Smart Attendance</h1>
   <p>บริษัท สามร้อยยอดปิโตรเลียม จำกัด</p>
+
   <div id="clock"></div>
   <p id="date"></p>
+
   <button id="login">เข้าสู่ระบบด้วย Google</button>
+  <button id="logout" class="secondary" hidden>
+    ออกจากระบบ
+  </button>
+
   <p id="user"></p>
-  <input id="name" placeholder="ชื่อจริง หรือชื่อเล่น">
-  <button id="checkin" disabled>เข้างาน CHECK IN</button>
-  <button id="checkout" disabled>ออกงาน CHECK OUT</button>
+
+  <section id="registration" hidden>
+    <h3>ลงทะเบียนพนักงาน</h3>
+    <input id="name" maxlength="100"
+      placeholder="ชื่อจริง หรือชื่อเล่น">
+    <button id="register">ลงทะเบียนเครื่องนี้</button>
+    <small>ลงทะเบียนครั้งแรกและรอผู้ดูแลอนุมัติ</small>
+  </section>
+
+  <section id="attendance" hidden>
+    <h3 id="employeeName"></h3>
+    <button id="checkin" disabled>
+      เข้างาน CHECK IN
+    </button>
+    <button id="checkout" disabled>
+      ออกงาน CHECK OUT
+    </button>
+  </section>
+
   <p id="status">กรุณาเข้าสู่ระบบ</p>
-  <small>เวลาทำงาน 08:00 - 17:00<br>
-  ระบบทดลอง • บันทึกลง Firebase<br>
-  ยังไม่เชื่อมค่าแรงจริง</small>
+
+  <section id="admin" hidden>
+    <hr>
+    <h3>จัดการพนักงาน</h3>
+    <button id="refresh">
+      โหลดรายชื่อพนักงาน
+    </button>
+    <div id="employeeList"></div>
+  </section>
+
+  <small>
+    เวลาทำงาน 08:00 - 17:00<br>
+    รัศมี GPS 100 เมตร<br>
+    บันทึกเวลาจากเซิร์ฟเวอร์<br>
+    SRY Smart Attendance V2
+  </small>
 </main>
 
 <script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+
+import { initializeApp }
+from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
 
 import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
-  onAuthStateChanged
+  onAuthStateChanged,
+  signOut
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
 
 import {
   getFirestore,
   collection,
   addDoc,
-  serverTimestamp
+  serverTimestamp,
+  doc,
+  getDocFromServer,
+  setDoc,
+  updateDoc,
+  getDocsFromServer
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -89,34 +144,58 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
+
 const $ = id => document.getElementById(id);
-
 const RADIUS = 100;
-const TESTER = "sojuune94@gmail.com";
-let busy = false;
+const ADMIN = "sojuune94@gmail.com";
 
-function isTester(user) {
-  return !!user &&
-    user.emailVerified &&
-    user.email === TESTER;
+let busy = false;
+let profile = null;
+
+function getDeviceId() {
+  let id = localStorage.getItem("SRY_DEVICE_ID");
+
+  if (!id) {
+    id = crypto.randomUUID();
+    localStorage.setItem("SRY_DEVICE_ID", id);
+  }
+
+  return id;
+}
+
+function isAdmin() {
+  return auth.currentUser?.emailVerified === true
+    && auth.currentUser.email === ADMIN;
+}
+
+function ready() {
+  return !!auth.currentUser
+    && auth.currentUser.emailVerified
+    && profile?.approved === true
+    && profile.deviceId === getDeviceId();
 }
 
 function updateButtons() {
-  const disabled = busy || !isTester(auth.currentUser);
-  $("checkin").disabled = disabled;
-  $("checkout").disabled = disabled;
+  $("checkin").disabled = busy || !ready();
+  $("checkout").disabled = busy || !ready();
+  $("register").disabled = busy;
   $("login").disabled = busy;
+  $("logout").disabled = busy;
 }
 
 function updateClock() {
   const now = new Date();
-  $("clock").textContent = now.toLocaleTimeString("th-TH", {
-    timeZone: "Asia/Bangkok"
-  });
-  $("date").textContent = now.toLocaleDateString("th-TH", {
-    timeZone: "Asia/Bangkok",
-    dateStyle: "full"
-  });
+
+  $("clock").textContent = now.toLocaleTimeString(
+    "th-TH", { timeZone: "Asia/Bangkok" }
+  );
+
+  $("date").textContent = now.toLocaleDateString(
+    "th-TH", {
+      timeZone: "Asia/Bangkok",
+      dateStyle: "full"
+    }
+  );
 }
 
 updateClock();
@@ -124,25 +203,150 @@ setInterval(updateClock, 1000);
 
 $("login").onclick = async () => {
   try {
-    await signInWithPopup(auth, new GoogleAuthProvider());
+    const provider = new GoogleAuthProvider();
+
+    provider.setCustomParameters({
+      prompt: "select_account"
+    });
+
+    await signInWithPopup(auth, provider);
   } catch (e) {
     $("status").textContent = e.message;
   }
 };
 
-onAuthStateChanged(auth, user => {
-  $("user").textContent = user ? user.displayName : "";
+$("logout").onclick = async () => {
+  await signOut(auth);
+};
+
+async function loadProfile(user) {
+
+  profile = null;
+
+  $("registration").hidden = true;
+  $("attendance").hidden = true;
+  $("admin").hidden = true;
+
+  $("login").hidden = !!user;
+  $("logout").hidden = !user;
+
+  $("user").textContent = user
+    ? user.email
+    : "";
+
   updateButtons();
 
-  $("status").textContent = !user
-    ? "กรุณาเข้าสู่ระบบ"
-    : isTester(user)
-      ? "พร้อมตรวจสอบตำแหน่ง GPS"
-      : "บัญชีนี้ยังไม่ได้รับอนุญาตให้ทดลอง";
-});
+  if (!user) {
+    $("status").textContent = "กรุณาเข้าสู่ระบบ";
+    return;
+  }
+
+  if (!user.emailVerified) {
+    $("status").textContent =
+      "กรุณายืนยันอีเมลก่อนใช้งาน";
+    return;
+  }
+
+  try {
+
+    const snap = await getDocFromServer(
+      doc(db, "employees", user.uid)
+    );
+
+    if (auth.currentUser?.uid !== user.uid) return;
+
+    $("admin").hidden = !isAdmin();
+
+    if (!snap.exists()) {
+
+      $("registration").hidden = false;
+
+      $("status").textContent =
+        "กรุณาลงทะเบียนพนักงานครั้งแรก";
+
+      return;
+    }
+
+    profile = snap.data();
+
+    if (profile.deviceId !== getDeviceId()) {
+
+      $("status").textContent =
+        "เครื่องนี้ไม่ตรงกับเครื่องที่ลงทะเบียน กรุณาติดต่อผู้ดูแล";
+
+      return;
+    }
+
+    if (!profile.approved) {
+
+      $("status").textContent =
+        "ลงทะเบียนแล้ว กรุณารอผู้ดูแลอนุมัติ แล้วเปิดหน้าเว็บใหม่";
+
+      return;
+    }
+
+    $("employeeName").textContent = profile.name;
+    $("attendance").hidden = false;
+
+    $("status").textContent =
+      "พร้อมลงเวลา ✓";
+
+  } catch (e) {
+
+    $("status").textContent =
+      "ตรวจสอบบัญชีไม่สำเร็จ: " + e.message;
+
+  } finally {
+    updateButtons();
+  }
+}
+
+onAuthStateChanged(auth, loadProfile);
+
+$("register").onclick = async () => {
+
+  const user = auth.currentUser;
+  const name = $("name").value.trim();
+
+  if (busy || !user?.emailVerified) return;
+
+  if (!name || name.length > 100) {
+    $("status").textContent = "กรุณากรอกชื่อให้ถูกต้อง";
+    return;
+  }
+
+  busy = true;
+  updateButtons();
+
+  try {
+
+    await setDoc(
+      doc(db, "employees", user.uid),
+      {
+        name: name,
+        email: user.email,
+        deviceId: getDeviceId(),
+        approved: false
+      }
+    );
+
+    await loadProfile(user);
+
+  } catch (e) {
+
+    $("status").textContent =
+      "ลงทะเบียนไม่สำเร็จ: " + e.message;
+
+  } finally {
+    busy = false;
+    updateButtons();
+  }
+};
 
 function distance(lat, lon) {
+
   const rad = n => n * Math.PI / 180;
+
   const lat1 = 12.2672044;
   const lon1 = 99.8709124;
 
@@ -151,33 +355,36 @@ function distance(lat, lon) {
     Math.cos(rad(lat1))*Math.cos(rad(lat)) *
     Math.sin(rad(lon-lon1)/2)**2;
 
-  return 6371000 * 2 * Math.asin(Math.sqrt(a));
+  return 6371000 * 2 *
+    Math.asin(Math.sqrt(Math.min(1, a)));
 }
 
 async function check(type) {
+
+  if (busy || !ready()) return;
+
   const user = auth.currentUser;
-
-  if (busy || !isTester(user)) return;
-
-  const name = $("name").value.trim();
-
-  if (!name) {
-    $("status").textContent = "กรุณากรอกชื่อ";
-    return;
-  }
-
-  if (!navigator.geolocation) {
-    $("status").textContent = "อุปกรณ์ไม่รองรับ GPS";
-    return;
-  }
 
   busy = true;
   updateButtons();
 
   try {
-    $("status").textContent = "กำลังตรวจสอบ GPS...";
+
+    const snap = await getDocFromServer(
+      doc(db, "employees", user.uid)
+    );
+
+    profile = snap.exists() ? snap.data() : null;
+
+    if (!ready() || auth.currentUser?.uid !== user.uid) {
+      throw new Error("บัญชีหรือเครื่องไม่ได้รับอนุญาต");
+    }
+
+    $("status").textContent =
+      "กำลังตรวจสอบ GPS...";
 
     const pos = await new Promise((resolve, reject) => {
+
       navigator.geolocation.getCurrentPosition(
         resolve,
         reject,
@@ -187,6 +394,7 @@ async function check(type) {
           maximumAge: 0
         }
       );
+
     });
 
     const latitude = pos.coords.latitude;
@@ -194,47 +402,55 @@ async function check(type) {
     const accuracy = pos.coords.accuracy;
     const d = distance(latitude, longitude);
 
-    if (d + accuracy > RADIUS) {
+    if (
+      !Number.isFinite(d) ||
+      !Number.isFinite(accuracy) ||
+      accuracy < 0 ||
+      d + accuracy > RADIUS
+    ) {
+
       $("status").textContent =
-        "ยังยืนยันตำแหน่งในรัศมี " +
-        RADIUS + " เมตรไม่ได้ ระยะ " +
-        d.toFixed(1) + " เมตร ความคลาดเคลื่อน " +
-        accuracy.toFixed(1) + " เมตร";
+        "ยังยืนยันตำแหน่งในรัศมี 100 เมตรไม่ได้" +
+        " | ระยะ " + d.toFixed(1) +
+        " ม. | คลาดเคลื่อน " + accuracy.toFixed(1) + " ม.";
+
       return;
     }
 
     if (auth.currentUser?.uid !== user.uid) {
-      $("status").textContent = "กรุณาเข้าสู่ระบบใหม่";
-      return;
+      throw new Error("กรุณาเข้าสู่ระบบใหม่");
     }
 
-    $("status").textContent = "กำลังบันทึกข้อมูล...";
+    $("status").textContent =
+      "กำลังบันทึกข้อมูล...";
 
-    await addDoc(collection(db, "attendance_test"), {
-      uid: user.uid,
-      name: name,
-      email: user.email,
-      type: type,
-      timestamp: serverTimestamp(),
-      latitude: latitude,
-      longitude: longitude,
-      distance: d,
-      accuracy: accuracy,
-      radius: RADIUS
-    });
+    await addDoc(
+      collection(db, "attendance_test"),
+      {
+        uid: user.uid,
+        name: profile.name,
+        email: user.email,
+        deviceId: getDeviceId(),
+        type: type,
+        timestamp: serverTimestamp(),
+        latitude: latitude,
+        longitude: longitude,
+        distance: d,
+        accuracy: accuracy,
+        radius: RADIUS
+      }
+    );
 
     $("status").textContent =
       "บันทึก" + type + "สำเร็จ ✓ " +
-      name + " | ระยะ " + d.toFixed(1) + " เมตร";
+      profile.name +
+      " | ระยะ " + d.toFixed(1) + " เมตร";
 
   } catch (e) {
-    if (typeof e.code === "number") {
-      $("status").textContent =
-        "ตรวจสอบ GPS ไม่สำเร็จ: " + e.message;
-    } else {
-      $("status").textContent =
-        "บันทึกไม่สำเร็จ: " + e.message;
-    }
+
+    $("status").textContent =
+      "บันทึกไม่สำเร็จ: " + e.message;
+
   } finally {
     busy = false;
     updateButtons();
@@ -243,8 +459,132 @@ async function check(type) {
 
 $("checkin").onclick = () => check("เข้างาน");
 $("checkout").onclick = () => check("ออกงาน");
+
+async function loadEmployees() {
+
+  if (!isAdmin()) return;
+
+  $("employeeList").textContent =
+    "กำลังโหลดรายชื่อ...";
+
+  try {
+
+    const snap = await getDocsFromServer(
+      collection(db, "employees")
+    );
+
+    $("employeeList").replaceChildren();
+
+    if (snap.empty) {
+      $("employeeList").textContent =
+        "ยังไม่มีพนักงานลงทะเบียน";
+      return;
+    }
+
+    snap.forEach(item => {
+
+      const p = item.data();
+
+      const card = document.createElement("div");
+      card.className = "card";
+
+      const info = document.createElement("p");
+      info.textContent =
+        p.email + " | " +
+        (p.approved ? "อนุมัติแล้ว" : "รออนุมัติ");
+
+      const nameInput = document.createElement("input");
+      nameInput.value = p.name;
+      nameInput.maxLength = 100;
+
+      const approve = document.createElement("button");
+
+      approve.textContent = p.approved
+        ? "บันทึกชื่อ"
+        : "อนุมัติพนักงาน";
+
+      approve.onclick = async () => {
+
+        if (!isAdmin()) return;
+
+        const name = nameInput.value.trim();
+
+        if (!name) return;
+
+        if (!confirm(
+          "ยืนยันว่าตรวจสอบตัวบุคคล เครื่อง และชื่อใน Excel แล้ว: " + name
+        )) return;
+
+        approve.disabled = true;
+
+        try {
+
+          await updateDoc(
+            doc(db, "employees", item.id),
+            {
+              name: name,
+              approved: true
+            }
+          );
+
+          await loadProfile(auth.currentUser);
+          await loadEmployees();
+
+        } catch (e) {
+
+          alert(e.message);
+
+        } finally {
+
+          approve.disabled = false;
+
+        }
+      };
+
+      const revoke = document.createElement("button");
+
+      revoke.className = "danger";
+      revoke.textContent = "ระงับสิทธิ์";
+      revoke.hidden = !p.approved;
+
+      revoke.onclick = async () => {
+
+        if (!isAdmin()) return;
+
+        if (!confirm("ระงับสิทธิ์ " + p.name + "?")) return;
+
+        try {
+
+          await updateDoc(
+            doc(db, "employees", item.id),
+            { approved: false }
+          );
+
+          await loadProfile(auth.currentUser);
+          await loadEmployees();
+
+        } catch (e) {
+
+          alert(e.message);
+
+        }
+      };
+
+      card.append(info, nameInput, approve, revoke);
+      $("employeeList").appendChild(card);
+
+    });
+
+  } catch (e) {
+
+    $("employeeList").textContent =
+      "โหลดรายชื่อไม่สำเร็จ: " + e.message;
+
+  }
+}
+
+$("refresh").onclick = loadEmployees;
+
 </script>
 </body>
 </html>
-
-
