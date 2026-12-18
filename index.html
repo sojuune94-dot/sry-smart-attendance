@@ -56,17 +56,26 @@ input { border: 1px solid #ccdcd5; }
   <button id="checkout" disabled>ออกงาน CHECK OUT</button>
   <p id="status">กรุณาเข้าสู่ระบบ</p>
   <small>เวลาทำงาน 08:00 - 17:00<br>
-  ระบบทดลอง • ยังไม่บันทึกค่าแรงจริง</small>
+  ระบบทดลอง • บันทึกลง Firebase<br>
+  ยังไม่เชื่อมค่าแรงจริง</small>
 </main>
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+
 import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
   onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+
+import {
+  getFirestore,
+  collection,
+  addDoc,
+  serverTimestamp
+} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyDB_jauHQg6vtAU2BKb73jM4dKkpj59i08",
@@ -79,7 +88,25 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
+const db = getFirestore(app);
 const $ = id => document.getElementById(id);
+
+const RADIUS = 100;
+const TESTER = "sojuune94@gmail.com";
+let busy = false;
+
+function isTester(user) {
+  return !!user &&
+    user.emailVerified &&
+    user.email === TESTER;
+}
+
+function updateButtons() {
+  const disabled = busy || !isTester(auth.currentUser);
+  $("checkin").disabled = disabled;
+  $("checkout").disabled = disabled;
+  $("login").disabled = busy;
+}
 
 function updateClock() {
   const now = new Date();
@@ -91,6 +118,7 @@ function updateClock() {
     dateStyle: "full"
   });
 }
+
 updateClock();
 setInterval(updateClock, 1000);
 
@@ -104,59 +132,113 @@ $("login").onclick = async () => {
 
 onAuthStateChanged(auth, user => {
   $("user").textContent = user ? user.displayName : "";
-  $("checkin").disabled = !user;
-  $("checkout").disabled = !user;
-  $("status").textContent = user
-    ? "พร้อมตรวจสอบตำแหน่ง GPS"
-    : "กรุณาเข้าสู่ระบบ";
+  updateButtons();
+
+  $("status").textContent = !user
+    ? "กรุณาเข้าสู่ระบบ"
+    : isTester(user)
+      ? "พร้อมตรวจสอบตำแหน่ง GPS"
+      : "บัญชีนี้ยังไม่ได้รับอนุญาตให้ทดลอง";
 });
 
 function distance(lat, lon) {
   const rad = n => n * Math.PI / 180;
   const lat1 = 12.2672044;
   const lon1 = 99.8709124;
+
   const a =
     Math.sin(rad(lat-lat1)/2)**2 +
     Math.cos(rad(lat1))*Math.cos(rad(lat)) *
     Math.sin(rad(lon-lon1)/2)**2;
+
   return 6371000 * 2 * Math.asin(Math.sqrt(a));
 }
 
-function check(type) {
-  if (!auth.currentUser) return;
-  if (!$("name").value.trim()) {
+async function check(type) {
+  const user = auth.currentUser;
+
+  if (busy || !isTester(user)) return;
+
+  const name = $("name").value.trim();
+
+  if (!name) {
     $("status").textContent = "กรุณากรอกชื่อ";
     return;
   }
+
   if (!navigator.geolocation) {
     $("status").textContent = "อุปกรณ์ไม่รองรับ GPS";
     return;
   }
-  $("status").textContent = "กำลังตรวจสอบ GPS...";
-  navigator.geolocation.getCurrentPosition(pos => {
-    const d = distance(
-      pos.coords.latitude,
-      pos.coords.longitude
-    );
+
+  busy = true;
+  updateButtons();
+
+  try {
+    $("status").textContent = "กำลังตรวจสอบ GPS...";
+
+    const pos = await new Promise((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(
+        resolve,
+        reject,
+        {
+          enableHighAccuracy: true,
+          timeout: 20000,
+          maximumAge: 0
+        }
+      );
+    });
+
+    const latitude = pos.coords.latitude;
+    const longitude = pos.coords.longitude;
     const accuracy = pos.coords.accuracy;
-    if (d + accuracy > 100) {
+    const d = distance(latitude, longitude);
+
+    if (d + accuracy > RADIUS) {
       $("status").textContent =
-        "ยังยืนยันตำแหน่งในรัศมี 100 เมตรไม่ได้ ระยะ " +
+        "ยังยืนยันตำแหน่งในรัศมี " +
+        RADIUS + " เมตรไม่ได้ ระยะ " +
         d.toFixed(1) + " เมตร ความคลาดเคลื่อน " +
         accuracy.toFixed(1) + " เมตร";
       return;
     }
+
+    if (auth.currentUser?.uid !== user.uid) {
+      $("status").textContent = "กรุณาเข้าสู่ระบบใหม่";
+      return;
+    }
+
+    $("status").textContent = "กำลังบันทึกข้อมูล...";
+
+    await addDoc(collection(db, "attendance_test"), {
+      uid: user.uid,
+      name: name,
+      email: user.email,
+      type: type,
+      timestamp: serverTimestamp(),
+      latitude: latitude,
+      longitude: longitude,
+      distance: d,
+      accuracy: accuracy,
+      radius: RADIUS
+    });
+
     $("status").textContent =
-      "ผ่านการตรวจสอบ GPS สำหรับ " + type +
-      " (ทดลองเท่านั้น ยังไม่บันทึกข้อมูล)";
-  }, () => {
-    $("status").textContent =
-      "ไม่สามารถเข้าถึง GPS กรุณาอนุญาตตำแหน่ง";
-  }, {
-    enableHighAccuracy: true,
-    timeout: 20000,
-    maximumAge: 0
-  });
+      "บันทึก" + type + "สำเร็จ ✓ " +
+      name + " | ระยะ " + d.toFixed(1) + " เมตร";
+
+  } catch (e) {
+    if (typeof e.code === "number") {
+      $("status").textContent =
+        "ตรวจสอบ GPS ไม่สำเร็จ: " + e.message;
+    } else {
+      $("status").textContent =
+        "บันทึกไม่สำเร็จ: " + e.message;
+    }
+  } finally {
+    busy = false;
+    updateButtons();
+  }
 }
 
 $("checkin").onclick = () => check("เข้างาน");
@@ -164,3 +246,5 @@ $("checkout").onclick = () => check("ออกงาน");
 </script>
 </body>
 </html>
+
+
